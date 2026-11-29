@@ -130,10 +130,15 @@ A cross-platform digital audio workstation for **Windows and Linux**, with ident
   - The **Video window** (*View > Video*, Ctrl+Shift+V) opens. It shows the picture at the playhead while playing, locating and scrubbing, with the timecode (hh:mm:ss:ff at the video's frame rate) and the clip's name.
 - Video clips show a **filmstrip** of their frames and edit like audio clips: move, trim, split, copy and paste, Edit and Time Lock. Muting a video track hides its picture, and the topmost video track with a clip at the playhead is the one shown.
 - Frames are decoded in the background, so the picture never holds up the interface or the audio.
+- **The sound of a video** comes in as audio tracks: **File > Import Audio from Video...** (Ctrl+Alt+I, several files at once), a video clip's right-click **Import Audio from Video**, a movie dropped on an **audio track**, or a movie chosen in *Import Audio...*.
+  - Its channels decide the tracks: a **mono** sound becomes one mono track, a **stereo** sound one stereo track, and a **surround** sound one mono track per channel ("Film.L", "Film.R", "Film.C", "Film.LFE", "Film.Ls", "Film.Rs"; 7.1 adds "Film.Lrs" and "Film.Rrs"), each playing its channel and placed at its speaker, as *Split into Mono* would.
+  - The speakers are those the movie names (AAC, AC-3, PCM with a channel mask...); a movie that names none is read by its channel count (6 channels: 5.1, 8: 7.1).
+  - Where the session has a video clip of the movie, the sound lines up with it (same start, offset and length: in step with the picture), below its track; otherwise it starts at the playhead (or the drop point).
+  - The sound is decoded in the background (with a progress window and Cancel for long movies) into a 32-bit float WAV in the project's *Audio from Video* folder, beside the project file (*Music/The Dojo/Audio from Video* before the project is saved), never more than a block of it in memory. One undo step takes the tracks away again.
 - Formats:
   - **Motion-JPEG AVI** on every platform (built in).
   - **MP4, MOV, MKV, WebM, AVI** (H.264, HEVC, VP9, ProRes, ...) with **FFmpeg** on Linux, found at build time (`libavformat-dev libavcodec-dev libswscale-dev`, installed by `scripts/setup-linux.sh`).
-  - **Windows Media Foundation** on Windows (MP4, MOV, AVI, WMV with H.264, HEVC, ...).
+  - **Windows Media Foundation** on Windows (MP4, MOV, AVI, WMV with H.264, HEVC, ...; their sound in AAC, MP3, PCM, and AC-3 where Windows has the decoder).
 - The demo project has a short picture track.
 - **The mix in the movie** (*Export*, Format **Video**): a copy of the video clip's movie with the mix as its only sound, for the stretch of the timeline the clip covers.
   - The picture is copied packet by packet, not re-encoded. No loss: the same codec, size and frame rate. It takes seconds.
@@ -789,7 +794,8 @@ src/plugins   plug-in hosting (VST3 via JUCE, CLAP host), plug-in list and out-o
 src/scanner   dojo-plugin-scanner, the scanner child process
 src/video     video decoding for video tracks: built-in Motion-JPEG AVI, FFmpeg (Linux),
               Media Foundation (Windows); background frame server for the Video window and thumbnails;
-              the mix put into a copy of a movie (its picture copied, not re-encoded)
+              the mix put into a copy of a movie (its picture copied, not re-encoded); a movie's sound
+              decoded block by block to a WAV file (Import Audio from Video)
 src/session   the document (tracks, clips, take lanes and comping, MIDI, devices, sends, automation)
               with undo, audio decoding/streaming, device instances, graph compiler, recorder (takes,
               loop recording), exporter, save/open, device presets (.dojopreset), the ARA host

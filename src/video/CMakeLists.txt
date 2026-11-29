@@ -19,6 +19,8 @@ add_library(dojo_video STATIC
     PlatformDecoders.h
     VideoMux.cpp
     VideoMux.h
+    VideoSound.cpp
+    VideoSound.h
     VideoSource.cpp
     VideoSource.h)
 add_library(dojo::video ALIAS dojo_video)

@@ -34,6 +34,7 @@ juce::PopupMenu MainMenuModel::getMenuForIndex(int topLevelMenuIndex, const juce
         menu.addSeparator();
         menu.addCommandItem(cm, importAudio);
         menu.addCommandItem(cm, importVideo);
+        menu.addCommandItem(cm, importVideoSound);
         menu.addCommandItem(cm, exportAudio);
         menu.addSeparator();
         menu.addCommandItem(cm, juce::StandardApplicationCommandIDs::quit);

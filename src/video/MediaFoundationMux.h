@@ -30,4 +30,20 @@ bool mux(const MuxRequest& request, const PullAudio& pull, const std::function<b
     lands when it seeks there; 0 if it cannot tell. */
 double keyFrameAtOrBefore(const std::wstring& video, double seconds);
 
+/** A movie's sound as Media Foundation decodes it. */
+struct SoundFormat
+{
+    int channels = 0;
+    int sampleRate = 0;
+    std::uint32_t channelMask = 0; ///< WAVE speaker bits (0: not said)
+    long long leadFrames = 0;      ///< where its first sample is against time zero (frames; < 0: before)
+};
+
+/** Decodes a movie's first sound to 32-bit float: `begin` once with its format, then `write` with
+    interleaved blocks, `progress` (0..1) as it goes. Any of them returning false stops it. False with
+    `error` if there is no sound, nothing decodes it, or it was stopped (`stopped` set). */
+bool readSound(const std::wstring& movie, const std::function<bool(const SoundFormat&)>& begin,
+               const std::function<bool(const float* interleaved, int frames)>& write, const std::function<bool(double)>& progress,
+               std::string& error, bool& stopped);
+
 } // namespace dojo::video::mf

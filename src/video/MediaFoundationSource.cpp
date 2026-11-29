@@ -115,6 +115,33 @@ double mediaFoundationKeyFrameAtOrBefore(const juce::File& video, double seconds
 {
     return mf::keyFrameAtOrBefore(video.getFullPathName().toWideCharPointer(), seconds);
 }
+
+bool readSoundWithMediaFoundation(const juce::File& file, const SoundSink& sink, juce::String& error)
+{
+    std::unique_ptr<SoundFeeder> feeder;
+    std::string problem;
+    bool stopped = false;
+    const bool ok = mf::readSound(
+        file.getFullPathName().toWideCharPointer(),
+        [&](const mf::SoundFormat& format)
+        {
+            SoundInfo info;
+            info.numChannels = format.channels;
+            info.sampleRate = format.sampleRate;
+            info.speakers = speakersOfWaveMask(format.channelMask, format.channels);
+            info.decoder = "Media Foundation";
+            if (sink.begin && !sink.begin(info))
+                return false;
+            feeder = std::make_unique<SoundFeeder>(sink, format.channels);
+            feeder->setLead(format.leadFrames);
+            return true;
+        },
+        [&](const float* interleaved, int frames) { return feeder != nullptr && feeder->writeInterleaved(interleaved, frames); },
+        [&](double p) { return !sink.progress || sink.progress(p); }, problem, stopped);
+    if (!ok)
+        error = stopped ? juce::String("Stopped.") : file.getFileName() + ": " + juce::String(problem);
+    return ok;
+}
 } // namespace detail
 
 } // namespace dojo::video

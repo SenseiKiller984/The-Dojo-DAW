@@ -3666,6 +3666,18 @@ void ArrangerView::showClipMenu(const juce::ValueTree& clipTree)
 
     juce::PopupMenu menu;
     menu.addSectionHeader(session::clip::getName(clipTree));
+    if (clipTree.hasType(session::ids::videoClip))
+    {
+        // The movie's sound, on new audio tracks in step with this clip.
+        menu.addItem("Import Audio from Video", [safe, clipId]
+                     {
+                         if (safe == nullptr || !safe->onImportVideoSound)
+                             return;
+                         if (const auto c = safe->session_.findClip(clipId); c.isValid())
+                             safe->onImportVideoSound({session::clip::getFile(c)}, session::clip::getStart(c), {}, c);
+                     });
+        menu.addSeparator();
+    }
     menu.addItem(midi ? "Edit Notes..." : "Clip Properties...", [safe, clipId]
                  {
                      if (safe != nullptr && safe->onOpenClip)
@@ -4403,8 +4415,17 @@ void ArrangerView::dropFiles(const juce::StringArray& files)
             audioFiles.add(path);
     }
 
-    // Videos go onto a video track (the one they were dropped on, or the first, or a new one).
+    // Videos go onto a video track (the one they were dropped on, or the first, or a new one). Dropped
+    // on an audio track, their sound is imported instead (onto new tracks below it).
     auto target = dropRow_ >= 0 ? rows()[static_cast<std::size_t>(dropRow_)].track : juce::ValueTree();
+    if (!videoFiles.isEmpty() && target.isValid() && session::track::getKind(target) == session::TrackKind::audio && onImportVideoSound)
+    {
+        juce::Array<juce::File> movies;
+        for (const auto& path : videoFiles)
+            movies.add(juce::File(path));
+        onImportVideoSound(movies, dropTime_, target, {});
+        videoFiles.clear();
+    }
     bool importedVideo = false;
     for (const auto& path : videoFiles)
     {

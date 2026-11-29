@@ -16,12 +16,14 @@
 #include "ui/components/TransportBar.h"
 #include "ui/components/VideoWindow.h"
 #include "ui/EditorState.h"
+#include "ui/VideoSoundImport.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <vector>
 
 namespace dojo::ui
 {
@@ -68,6 +70,12 @@ public:
 
     /** Imports audio files onto new tracks at the playhead (e.g. given on the command line). */
     void importAudioFiles(const juce::StringArray& paths);
+    /** Imports the sound of movies (in the background, then onto new tracks): each lines up with a
+        video clip of it if there is one, else goes at `seconds`. */
+    void importSoundOfVideos(const juce::Array<juce::File>& movies, double seconds);
+    void importSoundOfVideos(std::vector<videoSound::Job::Item> items);
+    /** Whether the sound of a movie is being decoded now. */
+    [[nodiscard]] bool isImportingVideoSound() const noexcept { return videoSoundJob_ != nullptr; }
 
     enum class BottomTab
     {
@@ -140,6 +148,7 @@ private:
     void showOpenChooser();
     void showImportChooser();
     void showImportVideoChooser();
+    void showImportVideoSoundChooser();
     /** Shows (or hides) the Video window. */
     void showVideoWindow(bool show);
 
@@ -228,6 +237,7 @@ private:
     int bottomHeight_ = 330;
 
     std::unique_ptr<juce::FileChooser> chooser_;
+    std::unique_ptr<videoSound::Job> videoSoundJob_; ///< decoding movies' sound (File > Import Audio from Video...)
     video::FrameServer videoFrames_; ///< decodes video for the arranger's thumbnails and the Video window
     std::unique_ptr<VideoWindow> videoWindow_;
     juce::ScopedMessageBox messageBox_;

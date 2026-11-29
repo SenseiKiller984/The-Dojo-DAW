@@ -1,6 +1,7 @@
 #pragma once
 
 #include "video/VideoMux.h"
+#include "video/VideoSound.h"
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
@@ -45,16 +46,45 @@ private:
     juce::AudioBuffer<float> scratch_;
 };
 
+/** The sound of an AVI with PCM sound, block by block (the built-in reader). False with `error` if
+    it is not one; `stopped` says the sink stopped it (no other decoder should try). */
+bool readAviSound(const juce::File& file, const SoundSink& sink, juce::String& error, bool& stopped);
+
+/** Feeds a sink from interleaved or planar blocks: drops `skip` frames first (an encoder's priming
+    before zero), writes `silence` frames of silence before the first (a late start). */
+class SoundFeeder
+{
+public:
+    SoundFeeder(const SoundSink& sink, int numChannels);
+    void setLead(juce::int64 leadFrames) noexcept; ///< > 0: that much silence first; < 0: skip that much
+    /** Interleaved frames. False: the sink stopped. */
+    bool writeInterleaved(const float* interleaved, int frames);
+    /** One pointer per channel. False: the sink stopped. */
+    bool writePlanar(const float* const* channels, int frames);
+    [[nodiscard]] int getNumChannels() const noexcept { return channels_; }
+
+private:
+    bool flushSilence();
+    const SoundSink& sink_;
+    int channels_ = 0;
+    juce::int64 silence_ = 0;
+    juce::int64 skip_ = 0;
+    juce::AudioBuffer<float> scratch_;
+};
+
 #if DOJO_HAS_FFMPEG
 juce::Result muxWithFfmpeg(const MuxSettings& settings, const std::function<bool(double)>& progress);
 double ffmpegKeyFrameAtOrBefore(const juce::File& video, double seconds);
 bool ffmpegCanMux(const juce::File& video);
-bool decodeAudioWithFfmpeg(const juce::File& file, juce::AudioBuffer<float>& audio, double& sampleRate, juce::String& error);
+/** The sound of a movie through FFmpeg, block by block. */
+bool readSoundWithFfmpeg(const juce::File& file, const SoundSink& sink, juce::String& error);
 #endif
 
 #if JUCE_WINDOWS
 juce::Result muxWithMediaFoundation(const MuxSettings& settings, const std::function<bool(double)>& progress);
 double mediaFoundationKeyFrameAtOrBefore(const juce::File& video, double seconds);
+/** The sound of a movie through Media Foundation, block by block. */
+bool readSoundWithMediaFoundation(const juce::File& file, const SoundSink& sink, juce::String& error);
 #endif
 
 } // namespace dojo::video::detail

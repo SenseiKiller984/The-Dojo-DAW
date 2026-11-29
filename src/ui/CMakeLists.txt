@@ -31,6 +31,8 @@ add_library(dojo_ui STATIC
     PreferencesWindow.h
     PresetActions.cpp
     PresetActions.h
+    VideoSoundImport.cpp
+    VideoSoundImport.h
     components/ArrangerView.cpp
     components/ArrangerView.h
     components/BrowserPanel.cpp

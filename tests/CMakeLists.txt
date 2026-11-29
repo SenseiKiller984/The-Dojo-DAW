@@ -24,6 +24,7 @@ add_executable(dojo_tests
     MultichannelTests.cpp
     TestVideo.h
     VideoMuxTests.cpp
+    VideoSoundTests.cpp
     VideoTests.cpp
     DeviceEditorTests.cpp
     DeviceSendTests.cpp

@@ -85,6 +85,11 @@ public:
     std::function<void(int commandId)> onCommand;
     /** A video was imported (dropped): show the video window. */
     std::function<void()> onVideoImported;
+    /** Import the sound of movies: `movies`, at `seconds` below `afterTrack` (a movie dropped on an
+        audio track), or in step with a video clip (its menu: `videoClip` valid). */
+    std::function<void(const juce::Array<juce::File>& movies, double seconds, const juce::ValueTree& afterTrack,
+                       const juce::ValueTree& videoClip)>
+        onImportVideoSound;
     /** "Open 3D Panner..." in a track's menu (provided by MainComponent: the mixer owns the windows). */
     std::function<void(const juce::ValueTree& track)> onOpenSpatialPanner;
     /** The installed ARA plug-ins (Track > ARA Plug-in): set by the main component from the

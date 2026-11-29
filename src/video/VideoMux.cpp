@@ -349,8 +349,10 @@ juce::Result muxBuiltInAvi(const MuxSettings& s, const std::function<bool(double
 }
 
 /** The sound of an AVI (PCM 16, 24 or 32-bit, or float). */
-bool decodeAviAudio(const juce::File& file, juce::AudioBuffer<float>& audio, double& sampleRate, juce::String& error)
+/** The sound of an AVI with PCM sound (16-, 24- or 32-bit, integer or float), chunk by chunk. */
+bool readAviPcm(const juce::File& file, const SoundSink& sink, juce::String& error, bool& stopped)
 {
+    stopped = false;
     juce::FileInputStream in(file);
     Avi avi;
     if (!in.openedOk() || !parseAvi(in, avi))
@@ -361,7 +363,7 @@ bool decodeAviAudio(const juce::File& file, juce::AudioBuffer<float>& audio, dou
     const auto* sound = avi.find(fourcc("auds"));
     if (sound == nullptr || sound->format.getSize() < 16)
     {
-        error = "The AVI has no sound.";
+        error = file.getFileName() + " has no sound.";
         return false;
     }
     const auto* f = static_cast<const std::uint8_t*>(sound->format.getData());
@@ -373,29 +375,43 @@ bool decodeAviAudio(const juce::File& file, juce::AudioBuffer<float>& audio, dou
     };
     const int tag = u16(0);
     const int channels = u16(2);
-    sampleRate = static_cast<double>(u32(4));
+    const auto rate = static_cast<double>(u32(4));
     const int bits = u16(14);
-    const bool isFloat = tag == 3 || (tag == 0xfffe && sound->format.getSize() >= 40 && f[24] == 3);
-    if (!(tag == 1 || tag == 3 || tag == 0xfffe) || channels <= 0 || (bits != 16 && bits != 24 && bits != 32))
+    const bool extensible = tag == 0xfffe && sound->format.getSize() >= 40;
+    const bool isFloat = tag == 3 || (extensible && f[24] == 3);
+    if (!(tag == 1 || tag == 3 || tag == 0xfffe) || channels <= 0 || rate <= 0.0 || (bits != 16 && bits != 24 && bits != 32))
     {
         error = "The AVI's sound is not PCM.";
         return false;
     }
+
+    SoundInfo info;
+    info.numChannels = channels;
+    info.sampleRate = rate;
+    info.speakers = speakersOfWaveMask(extensible ? u32(20) : 0u, channels);
+    info.decoder = "built-in AVI";
+    if (sink.begin && !sink.begin(info))
+    {
+        stopped = true;
+        return false;
+    }
+
     const int bytes = bits / 8;
     juce::int64 total = 0;
     for (const auto& chunk : sound->chunks)
-        total += chunk.second / static_cast<std::uint32_t>(bytes * channels);
-    audio.setSize(channels, static_cast<int>(total));
-    int at = 0;
+        total += chunk.second;
+    juce::int64 done = 0;
     std::vector<std::uint8_t> data;
+    juce::AudioBuffer<float> block;
     for (const auto& [offset, size] : sound->chunks)
     {
         data.resize(size);
         in.setPosition(offset);
         in.read(data.data(), static_cast<int>(size));
         const auto frames = static_cast<int>(size / static_cast<std::uint32_t>(bytes * channels));
+        block.setSize(channels, std::max(1, frames), false, false, true);
         const auto* p = data.data();
-        for (int i = 0; i < frames; ++i, ++at)
+        for (int i = 0; i < frames; ++i)
             for (int c = 0; c < channels; ++c, p += bytes)
             {
                 float v = 0.0f;
@@ -412,8 +428,19 @@ bool decodeAviAudio(const juce::File& file, juce::AudioBuffer<float>& audio, dou
                     else
                         v = static_cast<float>(static_cast<double>(static_cast<std::int32_t>(u)) / 2147483648.0);
                 }
-                audio.setSample(c, at, v);
+                block.setSample(c, i, v);
             }
+        if (frames > 0 && sink.write && !sink.write(block.getArrayOfReadPointers(), frames))
+        {
+            stopped = true;
+            return false;
+        }
+        done += size;
+        if (sink.progress && !sink.progress(total > 0 ? static_cast<double>(done) / static_cast<double>(total) : 1.0))
+        {
+            stopped = true;
+            return false;
+        }
     }
     return true;
 }
@@ -635,17 +662,41 @@ juce::Result muxAudioIntoVideo(const MuxSettings& settings, const std::function<
     return result;
 }
 
+namespace detail
+{
+bool readAviSound(const juce::File& file, const SoundSink& sink, juce::String& error, bool& stopped)
+{
+    return readAviPcm(file, sink, error, stopped);
+}
+} // namespace detail
+
 bool decodeAudio(const juce::File& file, juce::AudioBuffer<float>& audio, double& sampleRate, juce::String& error)
 {
-    if (file.hasFileExtension("avi") && decodeAviAudio(file, audio, sampleRate, error))
+    // The streaming reader, gathered: one vector per channel, then the buffer.
+    std::vector<std::vector<float>> channels;
+    SoundSink sink;
+    sink.begin = [&](const SoundInfo& info)
+    {
+        sampleRate = info.sampleRate;
+        channels.assign(static_cast<std::size_t>(info.numChannels), {});
         return true;
-#if DOJO_HAS_FFMPEG
-    return detail::decodeAudioWithFfmpeg(file, audio, sampleRate, error);
-#else
-    if (error.isEmpty())
-        error = "Decoding the sound of " + file.getFileName() + " needs FFmpeg.";
-    return false;
-#endif
+    };
+    sink.write = [&](const float* const* data, int frames)
+    {
+        for (std::size_t c = 0; c < channels.size(); ++c)
+            channels[c].insert(channels[c].end(), data[c], data[c] + frames);
+        return true;
+    };
+    if (!readSound(file, sink, error) || channels.empty())
+    {
+        if (error.isEmpty())
+            error = file.getFileName() + " has no sound.";
+        return false;
+    }
+    audio.setSize(static_cast<int>(channels.size()), static_cast<int>(channels.front().size()));
+    for (std::size_t c = 0; c < channels.size(); ++c)
+        std::copy(channels[c].begin(), channels[c].end(), audio.getWritePointer(static_cast<int>(c)));
+    return true;
 }
 
 } // namespace dojo::video

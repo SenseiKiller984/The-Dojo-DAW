@@ -170,6 +170,24 @@ MainComponent::MainComponent(AppServices& services)
     { (void)controller_.getEngine().getLiveMidiQueue().push(message, trackId); };
     clipList_.getPlayheadSeconds = [this] { return arranger_.getPlayheadSeconds(); };
     arranger_.onVideoImported = [this] { showVideoWindow(true); };
+    arranger_.onImportVideoSound = [this](const juce::Array<juce::File>& movies, double seconds, const juce::ValueTree& afterTrack,
+                                          const juce::ValueTree& videoClip)
+    {
+        std::vector<videoSound::Job::Item> items;
+        for (const auto& movie : movies)
+        {
+            videoSound::Placement placement;
+            if (videoClip.isValid())
+                placement = videoSound::placementOf(videoClip);
+            else
+            {
+                placement.start = std::max(0.0, seconds);
+                placement.after = afterTrack;
+            }
+            items.push_back({movie, placement});
+        }
+        importSoundOfVideos(std::move(items));
+    };
     arranger_.onOpenSpatialPanner = [this](const juce::ValueTree& track) { mixer_.openSpatialPanner(track); };
     arranger_.getAraPlugins = [this]
     {
@@ -411,6 +429,7 @@ void MainComponent::getAllCommands(juce::Array<juce::CommandID>& c)
                                    toggleEditLock,
                                    toggleTimeLock,
                                    importVideo,
+                                   importVideoSound,
                                    showVideo,
                                    clipRatingNone,
                                    clipRating1,
@@ -508,6 +527,13 @@ void MainComponent::describeCommand(juce::CommandID id, juce::ApplicationCommand
     case importVideo:
         info.setInfo("Import Video...", "Import a video file onto a video track (MP4, MOV, AVI, MKV, ...)", categories::file, 0);
         info.addDefaultKeypress('i', cmd | shift);
+        break;
+    case importVideoSound:
+        info.setInfo("Import Audio from Video...",
+                     "Import the sound of video files (MP4, MOV, MKV, AVI, ...) as audio tracks: a mono track, a stereo track, "
+                     "or a mono track per surround channel",
+                     categories::file, 0);
+        info.addDefaultKeypress('i', cmd | juce::ModifierKeys::altModifier);
         break;
     case showVideo:
         info.setInfo("Video", "Show the Video window: the picture of the video track at the playhead", categories::view, 0);
@@ -951,6 +977,9 @@ bool MainComponent::perform(const InvocationInfo& invocation)
     case importVideo:
         showImportVideoChooser();
         break;
+    case importVideoSound:
+        showImportVideoSoundChooser();
+        break;
     case showVideo:
         showVideoWindow(videoWindow_ == nullptr || !videoWindow_->isVisible());
         break;
@@ -1359,9 +1388,10 @@ void MainComponent::afterDocumentLoaded()
 
 void MainComponent::showImportChooser()
 {
+    // Audio files, and movies (their sound is imported: see importVideoSound).
     chooser_ = std::make_unique<juce::FileChooser>(
         "Import Audio", juce::File::getSpecialLocation(juce::File::userMusicDirectory),
-        project_.getAssets().getWildcard());
+        project_.getAssets().getWildcard() + ";" + video::getVideoFileWildcard());
     juce::Component::SafePointer<MainComponent> safe(this);
 
     chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles |
@@ -1372,10 +1402,18 @@ void MainComponent::showImportChooser()
                                   return;
 
                               juce::StringArray paths;
+                              juce::Array<juce::File> movies;
                               for (const auto& file : chooser.getResults())
                                   if (file.existsAsFile())
-                                      paths.add(file.getFullPathName());
+                                  {
+                                      if (video::isVideoFile(file) && !safe->project_.getAssets().canRead(file))
+                                          movies.add(file);
+                                      else
+                                          paths.add(file.getFullPathName());
+                                  }
 
+                              if (!movies.isEmpty())
+                                  safe->importSoundOfVideos(movies, safe->arranger_.getPlayheadSeconds());
                               if (paths.isEmpty())
                                   return;
 
@@ -1403,6 +1441,63 @@ void MainComponent::showImportVideoChooser()
                               else
                                   safe->showMessage("Import Video", error);
                           });
+}
+
+void MainComponent::showImportVideoSoundChooser()
+{
+    chooser_ = std::make_unique<juce::FileChooser>("Import Audio from Video", juce::File::getSpecialLocation(juce::File::userMoviesDirectory),
+                                                   video::getVideoFileWildcard());
+    juce::Component::SafePointer<MainComponent> safe(this);
+    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles
+                              | juce::FileBrowserComponent::canSelectMultipleItems,
+                          [safe](const juce::FileChooser& chooser)
+                          {
+                              if (safe == nullptr)
+                                  return;
+                              juce::Array<juce::File> movies;
+                              for (const auto& file : chooser.getResults())
+                                  if (file.existsAsFile())
+                                      movies.add(file);
+                              if (!movies.isEmpty())
+                                  safe->importSoundOfVideos(movies, safe->arranger_.getPlayheadSeconds());
+                          });
+}
+
+void MainComponent::importSoundOfVideos(const juce::Array<juce::File>& movies, double seconds)
+{
+    // Each lines up with a video clip of its movie if the session has one, else goes at `seconds`
+    // (one after the other: the second below the first's tracks).
+    std::vector<videoSound::Job::Item> items;
+    for (const auto& movie : movies)
+        items.push_back({movie, videoSound::placementFor(project_.getSession(), editor_, movie, seconds)});
+    importSoundOfVideos(std::move(items));
+}
+
+void MainComponent::importSoundOfVideos(std::vector<videoSound::Job::Item> items)
+{
+    if (items.empty())
+        return;
+    if (videoSoundJob_ != nullptr)
+    {
+        showMessage("Import Audio from Video", "The sound of another video is still being imported: wait for it, or cancel it.");
+        return;
+    }
+    juce::Component::SafePointer<MainComponent> safe(this);
+    videoSoundJob_ = std::make_unique<videoSound::Job>(project_, editor_, std::move(items),
+                                                       [safe](const juce::StringArray& problems)
+                                                       {
+                                                           if (safe == nullptr)
+                                                               return;
+                                                           if (!problems.isEmpty())
+                                                               safe->showMessage("Import Audio from Video", problems.joinIntoString("\n"));
+                                                           // (the job is still unwinding: let it go afterwards)
+                                                           juce::MessageManager::callAsync([safe]
+                                                                                           {
+                                                                                               if (safe != nullptr)
+                                                                                                   safe->videoSoundJob_.reset();
+                                                                                           });
+                                                       });
+    videoSoundJob_->start();
 }
 
 void MainComponent::showVideoWindow(bool show)
@@ -1451,7 +1546,21 @@ void MainComponent::openDemoProject()
 
 void MainComponent::importAudioFiles(const juce::StringArray& paths)
 {
-    project_.importFiles(paths, {}, arranger_.getPlayheadSeconds());
+    // (movies among them: their sound)
+    juce::StringArray audio;
+    juce::Array<juce::File> movies;
+    for (const auto& path : paths)
+    {
+        const juce::File file(path);
+        if (video::isVideoFile(file) && !project_.getAssets().canRead(file))
+            movies.add(file);
+        else
+            audio.add(path);
+    }
+    if (!audio.isEmpty())
+        project_.importFiles(audio, {}, arranger_.getPlayheadSeconds());
+    if (!movies.isEmpty())
+        importSoundOfVideos(movies, arranger_.getPlayheadSeconds());
 }
 
 void MainComponent::requestQuit(std::function<void()> quit)

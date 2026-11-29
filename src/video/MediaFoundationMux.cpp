@@ -288,6 +288,136 @@ bool mux(const MuxRequest& request, const PullAudio& pull, const std::function<b
     return ok;
 }
 
+bool readSound(const std::wstring& movie, const std::function<bool(const SoundFormat&)>& begin,
+               const std::function<bool(const float* interleaved, int frames)>& write, const std::function<bool(double)>& progress,
+               std::string& error, bool& stopped)
+{
+    stopped = false;
+    ensureCom();
+    if (!startMediaFoundation())
+    {
+        error = "Media Foundation is not available.";
+        return false;
+    }
+    constexpr auto kAudio = static_cast<DWORD>(MF_SOURCE_READER_FIRST_AUDIO_STREAM);
+    IMFSourceReader* reader = nullptr;
+    IMFMediaType* native = nullptr;
+    IMFMediaType* pcm = nullptr;
+    IMFMediaType* actual = nullptr;
+    const auto finish = [&](bool result)
+    {
+        release(actual);
+        release(pcm);
+        release(native);
+        release(reader);
+        return result;
+    };
+
+    if (FAILED(MFCreateSourceReaderFromURL(movie.c_str(), nullptr, &reader)) || reader == nullptr)
+    {
+        error = "Media Foundation could not open the movie.";
+        return finish(false);
+    }
+    reader->SetStreamSelection(static_cast<DWORD>(MF_SOURCE_READER_ALL_STREAMS), FALSE);
+    if (FAILED(reader->SetStreamSelection(kAudio, TRUE)) || FAILED(reader->GetNativeMediaType(kAudio, 0, &native)))
+    {
+        error = "The movie has no sound.";
+        return finish(false);
+    }
+    // Decoded to float, keeping its channels and rate.
+    if (FAILED(MFCreateMediaType(&pcm)) || FAILED(pcm->SetGUID(MF_MT_MAJOR_TYPE, MFMediaType_Audio))
+        || FAILED(pcm->SetGUID(MF_MT_SUBTYPE, MFAudioFormat_Float)) || FAILED(reader->SetCurrentMediaType(kAudio, nullptr, pcm))
+        || FAILED(reader->GetCurrentMediaType(kAudio, &actual)))
+    {
+        error = "Windows has no decoder for the movie's sound.";
+        return finish(false);
+    }
+    UINT32 channels = 0;
+    UINT32 rate = 0;
+    UINT32 mask = 0;
+    actual->GetUINT32(MF_MT_AUDIO_NUM_CHANNELS, &channels);
+    actual->GetUINT32(MF_MT_AUDIO_SAMPLES_PER_SECOND, &rate);
+    if (FAILED(actual->GetUINT32(MF_MT_AUDIO_CHANNEL_MASK, &mask)))
+        native->GetUINT32(MF_MT_AUDIO_CHANNEL_MASK, &mask);
+    if (channels == 0 || rate == 0)
+    {
+        error = "The movie's sound has no channels.";
+        return finish(false);
+    }
+
+    double duration = 0.0;
+    PROPVARIANT length;
+    PropVariantInit(&length);
+    if (SUCCEEDED(reader->GetPresentationAttribute(static_cast<DWORD>(MF_SOURCE_READER_MEDIASOURCE), MF_PD_DURATION, &length)) && length.vt == VT_UI8)
+        duration = static_cast<double>(length.uhVal.QuadPart) / 1.0e7;
+    PropVariantClear(&length);
+
+    bool begun = false;
+    for (;;)
+    {
+        DWORD flags = 0;
+        LONGLONG time = 0;
+        IMFSample* sample = nullptr;
+        if (FAILED(reader->ReadSample(kAudio, 0, nullptr, &flags, &time, &sample)))
+        {
+            release(sample);
+            error = "Decoding the movie's sound failed.";
+            return finish(false);
+        }
+        if ((flags & MF_SOURCE_READERF_ENDOFSTREAM) != 0)
+        {
+            release(sample);
+            break;
+        }
+        if (sample == nullptr)
+            continue;
+        if (!begun)
+        {
+            begun = true;
+            SoundFormat format;
+            format.channels = static_cast<int>(channels);
+            format.sampleRate = static_cast<int>(rate);
+            format.channelMask = mask;
+            format.leadFrames = static_cast<long long>(std::llround(static_cast<double>(time) * 1.0e-7 * static_cast<double>(rate)));
+            if (begin && !begin(format))
+            {
+                release(sample);
+                stopped = true;
+                return finish(false);
+            }
+        }
+        IMFMediaBuffer* buffer = nullptr;
+        bool ok = true;
+        if (SUCCEEDED(sample->ConvertToContiguousBuffer(&buffer)))
+        {
+            BYTE* data = nullptr;
+            DWORD bytes = 0;
+            if (SUCCEEDED(buffer->Lock(&data, nullptr, &bytes)))
+            {
+                const auto frames = static_cast<int>(bytes / (sizeof(float) * channels));
+                if (frames > 0 && write)
+                    ok = write(reinterpret_cast<const float*>(data), frames);
+                buffer->Unlock();
+            }
+        }
+        release(buffer);
+        release(sample);
+        if (ok && progress && duration > 0.0)
+            ok = progress(static_cast<double>(time) * 1.0e-7 / duration);
+        if (!ok)
+        {
+            stopped = true;
+            return finish(false);
+        }
+    }
+    if (!begun)
+    {
+        error = "The movie's sound is empty.";
+        return finish(false);
+    }
+    return finish(true);
+}
+
 } // namespace dojo::video::mf
 
 #endif // _WIN32

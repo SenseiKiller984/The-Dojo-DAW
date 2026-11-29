@@ -12,6 +12,7 @@ extern "C"
 
 #include <cmath>
 #include <cstring>
+#include <utility>
 #include <vector>
 
 namespace dojo::video::detail
@@ -350,7 +351,48 @@ juce::Result muxWithFfmpeg(const MuxSettings& s, const std::function<bool(double
     return juce::Result::ok();
 }
 
-bool decodeAudioWithFfmpeg(const juce::File& file, juce::AudioBuffer<float>& audio, double& sampleRate, juce::String& error)
+namespace
+{
+/** A channel's speaker, as FFmpeg names it. */
+juce::AudioChannelSet::ChannelType speakerOf(AVChannel channel)
+{
+    using T = juce::AudioChannelSet;
+    // (a table rather than a switch: FFmpeg has more channel names than JUCE)
+    static constexpr std::pair<AVChannel, T::ChannelType> names[] = {
+        {AV_CHAN_FRONT_LEFT, T::left},
+        {AV_CHAN_FRONT_RIGHT, T::right},
+        {AV_CHAN_FRONT_CENTER, T::centre},
+        {AV_CHAN_LOW_FREQUENCY, T::LFE},
+        {AV_CHAN_BACK_LEFT, T::leftSurroundRear},
+        {AV_CHAN_BACK_RIGHT, T::rightSurroundRear},
+        {AV_CHAN_FRONT_LEFT_OF_CENTER, T::leftCentre},
+        {AV_CHAN_FRONT_RIGHT_OF_CENTER, T::rightCentre},
+        {AV_CHAN_BACK_CENTER, T::centreSurround},
+        {AV_CHAN_SIDE_LEFT, T::leftSurroundSide},
+        {AV_CHAN_SIDE_RIGHT, T::rightSurroundSide},
+        {AV_CHAN_TOP_CENTER, T::topMiddle},
+        {AV_CHAN_TOP_FRONT_LEFT, T::topFrontLeft},
+        {AV_CHAN_TOP_FRONT_CENTER, T::topFrontCentre},
+        {AV_CHAN_TOP_FRONT_RIGHT, T::topFrontRight},
+        {AV_CHAN_TOP_BACK_LEFT, T::topRearLeft},
+        {AV_CHAN_TOP_BACK_CENTER, T::topRearCentre},
+        {AV_CHAN_TOP_BACK_RIGHT, T::topRearRight},
+        {AV_CHAN_STEREO_LEFT, T::left},
+        {AV_CHAN_STEREO_RIGHT, T::right},
+        {AV_CHAN_WIDE_LEFT, T::wideLeft},
+        {AV_CHAN_WIDE_RIGHT, T::wideRight},
+        {AV_CHAN_LOW_FREQUENCY_2, T::LFE2},
+        {AV_CHAN_TOP_SIDE_LEFT, T::topSideLeft},
+        {AV_CHAN_TOP_SIDE_RIGHT, T::topSideRight},
+    };
+    for (const auto& [av, type] : names)
+        if (av == channel)
+            return type;
+    return T::unknown;
+}
+} // namespace
+
+bool readSoundWithFfmpeg(const juce::File& file, const SoundSink& sink, juce::String& error)
 {
     quietLogs();
     AVFormatContext* format = nullptr;
@@ -370,37 +412,66 @@ bool decodeAudioWithFfmpeg(const juce::File& file, juce::AudioBuffer<float>& aud
     {
         avcodec_free_context(&decoder);
         avformat_close_input(&format);
-        error = file.getFileName() + " has no sound FFmpeg can decode.";
+        error = stream < 0 ? file.getFileName() + " has no sound." : file.getFileName() + " has no sound FFmpeg can decode.";
         return false;
     }
+    // Only the sound is read (the picture's packets are not even handed over).
+    for (unsigned k = 0; k < format->nb_streams; ++k)
+        format->streams[k]->discard = static_cast<int>(k) == stream ? AVDISCARD_DEFAULT : AVDISCARD_ALL;
 
-    const int channels = decoder->ch_layout.nb_channels;
-    std::vector<std::vector<float>> samples(static_cast<std::size_t>(channels));
+    const auto timeBase = format->streams[stream]->time_base;
+    const double duration = format->duration > 0 ? static_cast<double>(format->duration) / AV_TIME_BASE
+                            : format->streams[stream]->duration > 0 ? static_cast<double>(format->streams[stream]->duration) * av_q2d(timeBase)
+                                                                    : 0.0;
     AVPacket* packet = av_packet_alloc();
     AVFrame* frame = av_frame_alloc();
-    const auto timeBase = format->streams[stream]->time_base;
-    std::int64_t lead = 0; // (samples before the file's time zero: negative; silence first: positive)
-    bool first = true;
+    std::unique_ptr<SoundFeeder> feeder;
+    std::vector<float> interleaved;
+    int channels = 0;
+    bool stopped = false;
     const auto take = [&]
     {
-        while (avcodec_receive_frame(decoder, frame) >= 0)
+        while (!stopped && avcodec_receive_frame(decoder, frame) >= 0)
         {
-            if (first)
+            if (feeder == nullptr)
             {
+                // What it is, from its first frame (the decoder's own idea of the layout can come late).
+                const auto& layout = frame->ch_layout.nb_channels > 0 ? frame->ch_layout : decoder->ch_layout;
+                channels = layout.nb_channels;
+                SoundInfo info;
+                info.numChannels = channels;
+                info.sampleRate = frame->sample_rate > 0 ? frame->sample_rate : decoder->sample_rate;
+                info.decoder = "FFmpeg";
+                bool named = layout.order == AV_CHANNEL_ORDER_NATIVE || layout.order == AV_CHANNEL_ORDER_CUSTOM;
+                for (int c = 0; c < channels && named; ++c)
+                {
+                    const auto type = speakerOf(av_channel_layout_channel_from_index(&layout, static_cast<unsigned>(c)));
+                    named = type != juce::AudioChannelSet::unknown && !info.speakers.contains(type);
+                    info.speakers.add(type);
+                }
+                if (!named)
+                    info.speakers = defaultSpeakers(channels);
+                if (channels <= 0 || info.sampleRate <= 0.0 || (sink.begin && !sink.begin(info)))
+                {
+                    stopped = true;
+                    break;
+                }
+                feeder = std::make_unique<SoundFeeder>(sink, channels);
                 // Where the sound starts against the picture: an encoder's priming before zero
                 // (Matroska keeps it, with a negative time), or a late start.
-                first = false;
                 const auto when = frame->best_effort_timestamp;
                 if (when != AV_NOPTS_VALUE)
-                    lead = av_rescale_q(when, timeBase, AVRational{1, frame->sample_rate > 0 ? frame->sample_rate : decoder->sample_rate});
+                    feeder->setLead(av_rescale_q(when, timeBase, AVRational{1, static_cast<int>(info.sampleRate)}));
             }
             const auto fmt = static_cast<AVSampleFormat>(frame->format);
             const bool planar = av_sample_fmt_is_planar(fmt) != 0;
+            const int got = std::min(channels, frame->ch_layout.nb_channels > 0 ? frame->ch_layout.nb_channels : channels);
+            interleaved.assign(static_cast<std::size_t>(frame->nb_samples) * static_cast<std::size_t>(channels), 0.0f);
             for (int i = 0; i < frame->nb_samples; ++i)
-                for (int c = 0; c < channels; ++c)
+                for (int c = 0; c < got; ++c)
                 {
                     const auto* plane = frame->extended_data[planar ? c : 0];
-                    const int at = planar ? i : i * channels + c;
+                    const int at = planar ? i : i * got + c;
                     float v = 0.0f;
                     switch (av_get_packed_sample_fmt(fmt))
                     {
@@ -408,9 +479,9 @@ bool decodeAudioWithFfmpeg(const juce::File& file, juce::AudioBuffer<float>& aud
                     case AV_SAMPLE_FMT_DBL: v = static_cast<float>(reinterpret_cast<const double*>(plane)[at]); break;
                     case AV_SAMPLE_FMT_S16: v = static_cast<float>(reinterpret_cast<const std::int16_t*>(plane)[at]) / 32768.0f; break;
                     case AV_SAMPLE_FMT_S32: v = static_cast<float>(static_cast<double>(reinterpret_cast<const std::int32_t*>(plane)[at]) / 2147483648.0); break;
+                    case AV_SAMPLE_FMT_S64: v = static_cast<float>(static_cast<double>(reinterpret_cast<const std::int64_t*>(plane)[at]) / 9223372036854775808.0); break;
                     case AV_SAMPLE_FMT_U8: v = (static_cast<float>(plane[at]) - 128.0f) / 128.0f; break;
                     case AV_SAMPLE_FMT_NONE:
-                    case AV_SAMPLE_FMT_S64:
                     case AV_SAMPLE_FMT_U8P:
                     case AV_SAMPLE_FMT_S16P:
                     case AV_SAMPLE_FMT_S32P:
@@ -419,34 +490,43 @@ bool decodeAudioWithFfmpeg(const juce::File& file, juce::AudioBuffer<float>& aud
                     case AV_SAMPLE_FMT_S64P:
                     case AV_SAMPLE_FMT_NB: break;
                     }
-                    samples[static_cast<std::size_t>(c)].push_back(v);
+                    interleaved[static_cast<std::size_t>(i) * static_cast<std::size_t>(channels) + static_cast<std::size_t>(c)] = v;
                 }
+            if (!feeder->writeInterleaved(interleaved.data(), frame->nb_samples))
+                stopped = true;
             av_frame_unref(frame);
         }
     };
-    while (av_read_frame(format, packet) >= 0)
+    while (!stopped && av_read_frame(format, packet) >= 0)
     {
-        if (packet->stream_index == stream && avcodec_send_packet(decoder, packet) >= 0)
-            take();
+        if (packet->stream_index == stream)
+        {
+            if (avcodec_send_packet(decoder, packet) >= 0)
+                take();
+            if (!stopped && sink.progress && duration > 0.0 && packet->pts != AV_NOPTS_VALUE
+                && !sink.progress(static_cast<double>(packet->pts) * av_q2d(timeBase) / duration))
+                stopped = true;
+        }
         av_packet_unref(packet);
     }
-    avcodec_send_packet(decoder, nullptr);
-    take();
-    sampleRate = decoder->sample_rate;
+    if (!stopped)
+    {
+        avcodec_send_packet(decoder, nullptr);
+        take();
+    }
     av_frame_free(&frame);
     av_packet_free(&packet);
     avcodec_free_context(&decoder);
     avformat_close_input(&format);
-
-    const auto decodedLength = static_cast<std::int64_t>(samples.empty() ? 0 : samples.front().size());
-    const auto skip = std::min(decodedLength, std::max<std::int64_t>(0, -lead));
-    const auto silence = std::max<std::int64_t>(0, lead);
-    audio.setSize(channels, static_cast<int>(silence + decodedLength - skip));
-    audio.clear();
-    for (int c = 0; c < channels; ++c)
+    if (stopped)
     {
-        const auto& from = samples[static_cast<std::size_t>(c)];
-        std::copy(from.begin() + static_cast<std::ptrdiff_t>(skip), from.end(), audio.getWritePointer(c) + silence);
+        error = "Stopped.";
+        return false;
+    }
+    if (feeder == nullptr)
+    {
+        error = file.getFileName() + " has no sound FFmpeg can decode.";
+        return false;
     }
     return true;
 }

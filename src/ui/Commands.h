@@ -103,6 +103,7 @@ enum : juce::CommandID
     compCrossfade50,
     toggleTempoTrack,
     showLicense,
+    importVideoSound,
 };
 
 /** The comp crossfade lengths offered (milliseconds), from compCrossfadeOff on. */
