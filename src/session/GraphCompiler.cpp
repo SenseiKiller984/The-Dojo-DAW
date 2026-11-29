@@ -252,7 +252,9 @@ std::unique_ptr<engine::RenderGraph> GraphBuilder::build(const Session& session,
 
     // --- Channel layouts: a track's own (stereo unless it is a multichannel audio track or bus) and
     // its destination's (the bus it feeds or the master) --------------------------------------------
-    const auto masterLayout = getLayout(session.getMasterFormat());
+    // (A mono master mixes in stereo and is summed to one channel by the engine.)
+    const bool masterMono = session.getMasterFormat() == TrackFormat::mono;
+    const auto masterLayout = masterMono ? engine::ChannelLayout::stereo() : getLayout(session.getMasterFormat());
     const auto layoutOfTrack = [](const juce::ValueTree& t)
     {
         const auto format = track::getFormat(t);
@@ -921,6 +923,7 @@ std::unique_ptr<engine::RenderGraph> GraphBuilder::build(const Session& session,
             graph->masterSources.push_back(static_cast<int>(i));
 
     graph->masterLayout = masterLayout;
+    graph->masterMono = masterMono;
     graph->masterGroups = engine::channelGroupsOf(masterLayout);
     graph->masterFoldDown = engine::conversionMatrix(masterLayout, engine::ChannelLayout::stereo());
 

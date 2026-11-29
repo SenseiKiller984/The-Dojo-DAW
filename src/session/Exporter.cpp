@@ -296,10 +296,13 @@ juce::String Exporter::prepareTargets(double sampleRate, bool forStreams)
     juce::String error;
 
     // Surround mixes and stems keep their channels (one per speaker, in the format's order), except
-    // in MP3, which is stereo: there they are folded down.
+    // in MP3, which is stereo: there they are folded down. A mono master makes a one-channel mix, and
+    // one-channel stems of the tracks feeding it (each the average of its two sides).
     const bool stereoOnly = settings_.format == ExportSettings::Format::mp3 || (video_ != nullptr && video_->forceStereo);
     const auto& session = project_.getSession();
     const auto layoutOf = [](TrackFormat format) { return isMultichannel(format) ? getLayout(format) : engine::ChannelLayout::stereo(); };
+    const bool monoMaster = session.getMasterFormat() == TrackFormat::mono;
+    const auto masterLayout = monoMaster ? engine::ChannelLayout::mono() : layoutOf(session.getMasterFormat());
 
     const auto add = [&](int slot, const juce::File& file, const engine::ChannelLayout& layout, int latency) -> bool
     {
@@ -308,8 +311,9 @@ juce::String Exporter::prepareTargets(double sampleRate, bool forStreams)
         target.latency = std::max(0, latency);
         target.file = file;
         target.layout = layout;
-        target.channels = stereoOnly ? 2 : layout.numChannels;
+        target.channels = stereoOnly ? std::min(2, layout.numChannels) : layout.numChannels;
         target.foldDown = layout.numChannels > target.channels;
+        target.monoSum = slot >= 0 && layout.numChannels == 1; // (a stem into a mono master)
         auto writerSettings = settings_;
         if (video_ != nullptr)
         {
@@ -333,7 +337,7 @@ juce::String Exporter::prepareTargets(double sampleRate, bool forStreams)
         return true;
     };
 
-    if (settings_.includeMix && !add(-1, video_ != nullptr ? video_->mix : settings_.destination, layoutOf(session.getMasterFormat()), latency_))
+    if (settings_.includeMix && !add(-1, video_ != nullptr ? video_->mix : settings_.destination, masterLayout, latency_))
         return error;
 
     if (settings_.includeStems)
@@ -342,7 +346,7 @@ juce::String Exporter::prepareTargets(double sampleRate, bool forStreams)
         {
             const int slot = project_.getCompiler().getSlot(track::getId(t));
             const auto destination = session.getDestination(t);
-            const auto layout = layoutOf(destination.isValid() ? track::getFormat(destination) : session.getMasterFormat());
+            const auto layout = destination.isValid() ? layoutOf(track::getFormat(destination)) : masterLayout;
             // A stem is its track's output where it meets its destination (a folder or bus may be
             // aligned earlier than the master's input): skip exactly that track's delay.
             const int own = project_.getCompiler().getOutputLatency(track::getId(t));
@@ -453,7 +457,7 @@ juce::String Exporter::prepareVideo()
         renderStart = 0.0;
     }
     const auto master = session.getMasterFormat();
-    const int channels = isMultichannel(master) ? getLayout(master).numChannels : 2;
+    const int channels = isMultichannel(master) ? getLayout(master).numChannels : getNumChannels(master);
     v->forceStereo = settings_.videoAudio == video::MuxAudioCodec::aac && !support.aacHolds(channels);
     v->destination = settings_.destination.withFileExtension(settings_.videoAudio == video::MuxAudioCodec::pcm ? support.pcmExtension : support.extension);
     // The mix waits beside the movie (where there is room for a movie: a long 7.1.4 mix in float is
@@ -784,7 +788,14 @@ void Exporter::run()
                         for (int i = 0; i < count; ++i)
                         {
                             double value = 0.0;
-                            if (target.foldDown)
+                            if (target.monoSum)
+                            {
+                                // (one channel of a track's two sides: their average, as the mono master hears it)
+                                const int sides = std::min(2, source.getNumChannels());
+                                for (int in = 0; in < sides; ++in)
+                                    value += source.getSample(in, skip + i) / sides;
+                            }
+                            else if (target.foldDown)
                             {
                                 for (int in = 0; in < std::min(target.layout.numChannels, source.getNumChannels()); ++in)
                                     value += fold.gain[static_cast<std::size_t>(ch)][static_cast<std::size_t>(in)] * source.getSample(in, skip + i);

@@ -93,6 +93,9 @@ public:
 
     /** Audio thread: appends `numSamples` frames (channel pointers are 64-bit). */
     void write(const Sample* const* channels, int numChannels, int numSamples) noexcept;
+    /** Audio thread: appends the average of `numChannels` channels (in each of the stream's own) -
+        a one-channel file of a stereo signal (a mono master's stems). */
+    void writeAveraged(const Sample* const* channels, int numChannels, int numSamples) noexcept;
 
     /** Disk thread: writes everything buffered so far to the file. Returns frames written. */
     int drainToDisk();

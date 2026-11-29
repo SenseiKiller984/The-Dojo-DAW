@@ -753,8 +753,9 @@ public:
     void clearTempoMap();
     [[nodiscard]] double getMasterVolumeDb() const;
     void setMasterVolumeDb(double db);
-    /** The master's channel format (stereo, or a multichannel format for surround mixes; never mono).
-        Undoable. */
+    /** The master's channel format: mono, stereo, or a multichannel format for surround mixes. A mono
+        master mixes in stereo and sums to one channel (heard on both speakers, exported as one
+        channel). Undoable. */
     [[nodiscard]] TrackFormat getMasterFormat() const;
     void setMasterFormat(TrackFormat format);
 

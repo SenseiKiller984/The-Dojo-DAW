@@ -603,3 +603,60 @@ TEST_CASE("A 5.1 mix exports as six channels (stems too); MP3 gets the stereo fo
         CHECK_THAT(mix.audio.getSample(1, static_cast<int>(kRate)), WithinAbs(0.2 + third * 0.3 + third * 0.6, 0.03));
     }
 }
+
+TEST_CASE("A mono master exports a one-channel mix and one-channel stems (MP3 too)", "[export][mono]")
+{
+    test::TempFolder temp;
+    App app;
+    auto& session = app.project.getSession();
+    // A stereo file: left 0.1, right 0.3 - into a mono master, (0.1 + 0.3) / 2 = 0.2.
+    const auto file = test::writeMultichannelWav(temp.dir.getChildFile("two.wav"),
+                                                 {std::vector<float>(static_cast<std::size_t>(2 * kRate), 0.1f),
+                                                  std::vector<float>(static_cast<std::size_t>(2 * kRate), 0.3f)},
+                                                 kRate);
+    juce::String error;
+    REQUIRE(app.project.getAssets().loadNow(file, error) != nullptr);
+
+    session.setMasterFormat(TrackFormat::mono);
+    REQUIRE(session.getMasterFormat() == TrackFormat::mono);
+    auto t = session.addTrack("Wide");
+    session.addClip(t, file, 0.0, 2.0);
+
+    Exporter exporter(app.project, app.controller);
+    std::optional<juce::Result> result;
+    exporter.onFinished = [&](const juce::Result& r, const juce::Array<juce::File>&) { result = r; };
+
+    ExportSettings settings;
+    settings.startSeconds = 0.0;
+    settings.endSeconds = 2.0;
+
+    SECTION("WAV, offline: one channel each")
+    {
+        settings.destination = temp.dir.getChildFile("mix.wav");
+        settings.bitDepth = 32;
+        settings.includeStems = true;
+        REQUIRE(exporter.start(settings).isEmpty());
+        REQUIRE(test::pumpMessagesUntil([&] { return result.has_value(); }, 30'000));
+        INFO(result->getErrorMessage());
+        REQUIRE(result->wasOk());
+
+        const auto mix = decode(settings.destination);
+        REQUIRE(mix.audio.getNumChannels() == 1);
+        CHECK_THAT(mix.audio.getSample(0, static_cast<int>(kRate)), WithinAbs(0.2, 1e-4));
+        const auto stem = decode(Exporter::getStemFile(settings, "Wide"));
+        REQUIRE(stem.audio.getNumChannels() == 1);
+        CHECK_THAT(stem.audio.getSample(0, static_cast<int>(kRate)), WithinAbs(0.2, 1e-4));
+    }
+
+    SECTION("MP3: a mono MP3")
+    {
+        settings.destination = temp.dir.getChildFile("mix.mp3");
+        settings.format = ExportSettings::Format::mp3;
+        REQUIRE(exporter.start(settings).isEmpty());
+        REQUIRE(test::pumpMessagesUntil([&] { return result.has_value(); }, 30'000));
+        REQUIRE(result->wasOk());
+        const auto mix = decode(settings.destination);
+        REQUIRE(mix.audio.getNumChannels() == 1);
+        CHECK_THAT(mix.audio.getSample(0, static_cast<int>(kRate)), WithinAbs(0.2, 0.03));
+    }
+}

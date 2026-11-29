@@ -1345,14 +1345,12 @@ void Session::setLoopEnabled(bool enabled) { state_.setProperty(ids::loopEnabled
 
 TrackFormat Session::getMasterFormat() const
 {
-    const auto format = trackFormatFromString(state_.getProperty(ids::masterFormat, "stereo").toString());
-    return format == TrackFormat::mono ? TrackFormat::stereo : format;
+    return trackFormatFromString(state_.getProperty(ids::masterFormat, "stereo").toString());
 }
 
 void Session::setMasterFormat(TrackFormat format)
 {
-    if (format == TrackFormat::mono)
-        format = TrackFormat::stereo;
+    // (Mono and stereo come with every license; surround and 3D beds need Pro.)
     if (!isFormatLicensed(format) && format != getMasterFormat())
         return; // (the license: surround and 3D beds need Pro)
     state_.setProperty(ids::masterFormat, toString(format), &undo_);

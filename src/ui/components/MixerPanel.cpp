@@ -441,7 +441,7 @@ int ChannelStrip::getDestinationChannels() const
 {
     const auto destination = session_.getDestination(track_);
     return destination.isValid() ? session::getNumChannels(session::track::getFormat(destination))
-                                 : session::getNumChannels(session_.getMasterFormat());
+                                 : std::max(2, session::getNumChannels(session_.getMasterFormat())); // (a mono master mixes in stereo)
 }
 
 void ChannelStrip::updateSurroundMode()
@@ -772,22 +772,24 @@ MasterStrip::MasterStrip(session::Session& session, EditorState& editor, std::fu
     };
     addAndMakeVisible(devices_);
 
-    // The master's format: stereo, or a surround format (tracks are panned and converted into it;
-    // the audio device gets one output per channel, or a stereo fold-down).
+    // The master's format: mono, stereo, or a surround format (tracks are panned and converted into
+    // it; the audio device gets one output per channel, or a stereo fold-down; a mono master is heard
+    // on both speakers). Mono and stereo come with every license.
     const auto formats = session::getAllTrackFormats();
-    for (std::size_t i = 1; i < formats.size(); ++i) // (never mono)
+    for (std::size_t i = 0; i < formats.size(); ++i)
     {
         format_.addItem(session::getDisplayName(formats[i]) + (session::isFormatLicensed(formats[i]) ? "" : "  (Pro)"), static_cast<int>(i) + 1);
         format_.setItemEnabled(static_cast<int>(i) + 1, session::isFormatLicensed(formats[i]));
     }
     format_.setSelectedId(menuIdOf(session_.getMasterFormat()), juce::dontSendNotification);
-    format_.setTooltip("Master format: stereo or surround. With fewer device outputs than channels you hear a stereo fold-down.");
+    format_.setTooltip("Master format: mono, stereo or surround. A mono master is heard on both speakers and exported as one channel; "
+                       "with fewer device outputs than channels you hear a stereo fold-down.");
     format_.setWantsKeyboardFocus(false);
     format_.onChange = [this]
     {
         const auto all = session::getAllTrackFormats();
         const int index = format_.getSelectedId() - 1;
-        if (index < 1 || index >= static_cast<int>(all.size()) || all[static_cast<std::size_t>(index)] == session_.getMasterFormat())
+        if (index < 0 || index >= static_cast<int>(all.size()) || all[static_cast<std::size_t>(index)] == session_.getMasterFormat())
             return;
         if (!session::isFormatLicensed(all[static_cast<std::size_t>(index)]))
         {
@@ -1102,14 +1104,14 @@ void MixerPanel::valueTreeChildOrderChanged(juce::ValueTree& parent, int, int)
 void MixerPanel::updateMeters(const engine::TelemetrySnapshot& telemetry, double elapsedSeconds)
 {
     master_.showMovingVolume(controller_.getEngine().getMovingMasterVolume());
-    if (telemetry.masterChannels > 2)
-        master_.pushLevels(telemetry.masterPeaks.data(), telemetry.masterChannels, elapsedSeconds);
+    if (telemetry.masterChannels != 2) // (surround: a bar per channel; mono: one)
+        master_.pushLevels(telemetry.masterPeaks.data(), std::max(1, telemetry.masterChannels), elapsedSeconds);
     else
         master_.pushLevels(telemetry.masterPeakLeft, telemetry.masterPeakRight, elapsedSeconds);
 
     // A strip meters what the track sends on: its destination's channels (a bus or the master).
     const auto& session = project_.getSession();
-    const auto masterChannels = session::getNumChannels(session.getMasterFormat());
+    const auto masterChannels = std::max(2, session::getNumChannels(session.getMasterFormat())); // (into a mono master a track is still stereo)
     for (auto& strip : strips_)
     {
         const auto& t = strip->getTrack();

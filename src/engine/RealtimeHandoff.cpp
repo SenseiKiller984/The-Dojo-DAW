@@ -93,6 +93,35 @@ void CaptureStream::write(const Sample* const* channels, int numChannels, int nu
     writePosition_.store(write + static_cast<std::uint64_t>(numSamples), std::memory_order_release);
 }
 
+void CaptureStream::writeAveraged(const Sample* const* channels, int numChannels, int numSamples) noexcept
+{
+    const auto write = writePosition_.load(std::memory_order_relaxed);
+    const auto read = readPosition_.load(std::memory_order_acquire);
+    const auto free = static_cast<std::uint64_t>(capacity_) - (write - read);
+
+    if (static_cast<std::uint64_t>(numSamples) > free || numChannels <= 0)
+    {
+        if (numChannels > 0)
+            overflow_.fetch_add(static_cast<std::uint64_t>(numSamples), std::memory_order_relaxed);
+        return;
+    }
+
+    const double scale = 1.0 / numChannels;
+    for (int ch = 0; ch < numChannels_; ++ch)
+    {
+        float* ring = ring_.data() + static_cast<std::size_t>(ch) * static_cast<std::size_t>(capacity_);
+        for (int i = 0; i < numSamples; ++i)
+        {
+            double sum = 0.0;
+            for (int c = 0; c < numChannels; ++c)
+                sum += channels[c][i];
+            ring[(write + static_cast<std::uint64_t>(i)) % static_cast<std::uint64_t>(capacity_)] = static_cast<float>(sum * scale);
+        }
+    }
+
+    writePosition_.store(write + static_cast<std::uint64_t>(numSamples), std::memory_order_release);
+}
+
 int CaptureStream::drainToDisk()
 {
     if (writer_ == nullptr)

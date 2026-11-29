@@ -249,7 +249,7 @@ void ExportDialog::updateQualityChoices()
             // 320 kbps for each pair of channels the AAC carries (Media Foundation's encoder: up to
             // 192 kbps in all).
             const auto master = project_.getSession().getMasterFormat();
-            int channels = session::isMultichannel(master) ? session::getLayout(master).numChannels : 2;
+            int channels = session::getNumChannels(master); // (a mono master: a one-channel AAC)
             if (!videoSupport_.aacHolds(channels))
                 channels = 2;
             int bitrate = session::Exporter::videoAacBitrate(session::ExportSettings{}, channels);

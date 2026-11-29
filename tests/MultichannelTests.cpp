@@ -2,6 +2,7 @@
 #include "devices/DeviceRegistry.h"
 #include "engine/AudioEngine.h"
 #include "core/rt/RealtimeGuard.h"
+#include "engine/Capture.h"
 #include "engine/ChannelLayout.h"
 #include "session/DeviceManager.h"
 #include "session/GraphCompiler.h"
@@ -157,7 +158,7 @@ TEST_CASE("Track formats: names, channel counts and speaker orders", "[session][
     CHECK(dts.indexOf(Speaker::centre) == 4);
     CHECK(getLayout(TrackFormat::surround71).indexOf(Speaker::rightRear) == 7);
 
-    // Saved with the session; the master is never mono.
+    // Saved with the session; the master can be mono too.
     Session session;
     auto t = session.addTrack(TrackKind::audio, "Surround");
     track::setFormat(t, TrackFormat::surround71, nullptr);
@@ -168,7 +169,7 @@ TEST_CASE("Track formats: names, channel counts and speaker orders", "[session][
     CHECK(session.getMasterFormat() == TrackFormat::dts);
     session.beginTransaction("Master Format");
     session.setMasterFormat(TrackFormat::mono);
-    CHECK(session.getMasterFormat() == TrackFormat::stereo);
+    CHECK(session.getMasterFormat() == TrackFormat::mono);
     session.getUndoManager().undo();
     CHECK(session.getMasterFormat() == TrackFormat::dts);
 }
@@ -587,4 +588,147 @@ TEST_CASE("Rendering multichannel tracks, linked devices and a surround master n
     }
     CHECK(rt::getRealtimeViolationCount() == before);
     CHECK(test::peak(buffers[0]) > 0.0f);
+}
+
+TEST_CASE("A mono master: one channel, heard on both speakers", "[engine][multichannel][mono]")
+{
+    test::TempFolder temp;
+    const auto two = steps(temp.dir.getChildFile("two.wav"), 2); // L 0.1, R 0.2
+    const auto six = steps(temp.dir.getChildFile("six.wav"), 6);
+
+    SECTION("a stereo track: the average of its sides, on both outputs; the meter has one channel")
+    {
+        Rig rig(2);
+        rig.session.setMasterFormat(TrackFormat::mono);
+        rig.trackWith(two, TrackFormat::stereo);
+        rig.publish();
+        rig.play();
+        rig.render(0.5);
+        CHECK_THAT(rig.level(0), WithinAbs(0.15, 1e-6));
+        CHECK_THAT(rig.level(1), WithinAbs(0.15, 1e-6));
+        const auto telemetry = rig.engine.collectTelemetry();
+        CHECK(telemetry.masterChannels == 1);
+        CHECK_THAT(telemetry.masterPeaks[0], WithinAbs(0.15, 1e-4));
+    }
+
+    SECTION("a mono track keeps its level")
+    {
+        Rig rig(2);
+        rig.session.setMasterFormat(TrackFormat::mono);
+        rig.trackWith(steps(temp.dir.getChildFile("one.wav"), 1), TrackFormat::mono);
+        rig.publish();
+        rig.play();
+        rig.render(0.5);
+        CHECK_THAT(rig.level(0), WithinAbs(0.1, 1e-6));
+        CHECK_THAT(rig.level(1), WithinAbs(0.1, 1e-6));
+    }
+
+    SECTION("a 5.1 track: its stereo fold-down, averaged")
+    {
+        Rig rig(2);
+        rig.session.setMasterFormat(TrackFormat::mono);
+        rig.trackWith(six, TrackFormat::surround51);
+        rig.publish();
+        rig.play();
+        rig.render(0.5);
+        const double left = 0.1 + kMinus3dB * 0.3 + kMinus3dB * 0.5;
+        const double right = 0.2 + kMinus3dB * 0.3 + kMinus3dB * 0.6;
+        CHECK_THAT(rig.level(0), WithinAbs(0.5 * (left + right), 1e-5));
+        CHECK_THAT(rig.level(1), WithinAbs(0.5 * (left + right), 1e-5));
+    }
+
+    SECTION("the master's devices get the mono mix, and what they make wide is summed again")
+    {
+        Rig rig(2);
+        rig.session.setMasterFormat(TrackFormat::mono);
+        rig.trackWith(two, TrackFormat::stereo);
+        auto utility = rig.session.addDevice(rig.session.getMaster(), "builtin:utility", "Utility");
+        auto node = rig.devices.getNode(utility);
+        REQUIRE(node != nullptr);
+        auto* processor = dynamic_cast<devices::BuiltinProcessor*>(&node->getProcessor());
+        REQUIRE(processor != nullptr);
+        auto* balance = processor->getParameterById("balance");
+        balance->setValueNotifyingHost(balance->convertTo0to1(-100.0f)); // (everything to the left)
+        rig.publish();
+        rig.play();
+        rig.render(0.5);
+        CHECK(rig.level(0) > 0.01);
+        CHECK_THAT(rig.level(1), WithinAbs(rig.level(0), 1e-9));
+    }
+
+    SECTION("one device output, or four")
+    {
+        Rig one(1);
+        one.session.setMasterFormat(TrackFormat::mono);
+        one.trackWith(two, TrackFormat::stereo);
+        one.publish();
+        one.play();
+        one.render(0.5);
+        CHECK_THAT(one.level(0), WithinAbs(0.15, 1e-6));
+
+        Rig four(4);
+        four.session.setMasterFormat(TrackFormat::mono);
+        four.trackWith(two, TrackFormat::stereo);
+        four.publish();
+        four.play();
+        four.render(0.5);
+        CHECK_THAT(four.level(0), WithinAbs(0.15, 1e-6));
+        CHECK_THAT(four.level(1), WithinAbs(0.15, 1e-6));
+        CHECK_THAT(four.level(2), WithinAbs(0.0, 1e-9));
+        CHECK_THAT(four.level(3), WithinAbs(0.0, 1e-9));
+    }
+}
+
+TEST_CASE("A mono master's real-time bounce: one-channel mix and stem streams", "[engine][multichannel][mono][export]")
+{
+    test::TempFolder temp;
+    const auto two = steps(temp.dir.getChildFile("two.wav"), 2); // L 0.1, R 0.2
+
+    Rig rig(2);
+    rig.session.setMasterFormat(TrackFormat::mono);
+    auto t = rig.trackWith(two, TrackFormat::stereo);
+    rig.publish();
+
+    const auto streamTo = [&](const juce::File& file)
+    {
+        file.deleteFile();
+        juce::WavAudioFormat wav;
+        std::unique_ptr<juce::OutputStream> out = std::make_unique<juce::FileOutputStream>(file);
+        auto writer = wav.createWriterFor(out, juce::AudioFormatWriterOptions{}
+                                                   .withSampleRate(kRate)
+                                                   .withNumChannels(1)
+                                                   .withBitsPerSample(32)
+                                                   .withSampleFormat(juce::AudioFormatWriterOptions::SampleFormat::floatingPoint));
+        REQUIRE(writer != nullptr);
+        return std::make_shared<engine::CaptureStream>(std::move(writer), 1, kRate, 10.0);
+    };
+    const auto mixFile = temp.dir.getChildFile("mix.wav");
+    const auto stemFile = temp.dir.getChildFile("stem.wav");
+    engine::CaptureSession capture;
+    capture.onlyWhilePlaying = true;
+    capture.master = streamTo(mixFile);
+    auto stem = streamTo(stemFile);
+    capture.trackOutputs[static_cast<std::size_t>(rig.builder.getSlot(track::getId(t)))] = stem.get();
+    REQUIRE(rig.engine.post(engine::command::StartCapture{&capture}));
+    rig.play();
+    rig.render(0.5);
+    REQUIRE(rig.engine.post(engine::command::StopCapture{}));
+    rig.render(0.01);
+    capture.master->drainToDisk();
+    stem->drainToDisk();
+    capture.master->finish();
+    stem->finish();
+
+    for (const auto& file : {mixFile, stemFile})
+    {
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(file));
+        REQUIRE(reader != nullptr);
+        CHECK(reader->numChannels == 1);
+        juce::AudioBuffer<float> audio(1, static_cast<int>(reader->lengthInSamples));
+        reader->read(&audio, 0, audio.getNumSamples(), 0, true, false);
+        REQUIRE(audio.getNumSamples() > 4800);
+        CHECK_THAT(audio.getSample(0, audio.getNumSamples() / 2), WithinAbs(0.15, 1e-5));
+    }
 }

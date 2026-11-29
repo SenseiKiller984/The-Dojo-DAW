@@ -424,6 +424,10 @@ struct RenderGraph
     ChannelLayout masterLayout = ChannelLayout::stereo();
     ChannelGroups masterGroups;
     ChannelMatrix masterFoldDown;
+    /** A mono master: it mixes in stereo (masterLayout), summed to one channel where the tracks
+        arrive (before its devices) and again before it is heard or written - both speakers get the
+        same signal, an export one channel. */
+    bool masterMono = false;
     AutomationCurve masterVolumeAutomation;
     std::vector<RenderDevice> masterDevices;
     std::vector<ParameterLane> masterParameterLanes;

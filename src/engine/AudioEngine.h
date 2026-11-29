@@ -324,6 +324,8 @@ private:
                          juce::AudioBuffer<Sample>& stereo, int numSamples) noexcept;
 
     void renderMaster(int numSamples) noexcept;
+    /** A mono master (graph masterMono): its two channels become their average, on both. */
+    void sumMasterToMono(int numSamples) noexcept;
     void writeOutputsAndMeter(float* const* outputs, int numOutputs, int offset, int numSamples) noexcept;
     void captureInputs(int inputOffset, int numSamples) noexcept;
     void publishLoad(Clock::duration elapsed, int numSamples) noexcept;

@@ -115,6 +115,7 @@ private:
         int channels = 2;                ///< channels written (a surround mix or stem has one per speaker)
         engine::ChannelLayout layout;    ///< the signal's channels (a stem: its track's destination's)
         bool foldDown = false;           ///< a surround stem into a stereo-only format (MP3)
+        bool monoSum = false;            ///< a one-channel stem (into a mono master): its two sides averaged
         /** How late its signal is (delay compensation): this much of the start is skipped, so the
             file lines up with the timeline. The mix: the whole graph's latency; a stem: its own
             track's output (after its compensation delay). */

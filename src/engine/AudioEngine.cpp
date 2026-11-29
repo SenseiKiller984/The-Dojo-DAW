@@ -562,6 +562,7 @@ void AudioEngine::renderSubBlock(int /*inputOffset*/, float* const* outputs, int
 
     if (graph_ != nullptr && graph_->hasMasterFader)
         applyMasterFader(numSamples);
+    sumMasterToMono(numSamples); // (what the master's devices made wide, and the test tone: one channel)
 
     if (capture_ != nullptr && (playing_ || !capture_->onlyWhilePlaying))
     {
@@ -569,8 +570,9 @@ void AudioEngine::renderSubBlock(int /*inputOffset*/, float* const* outputs, int
 
         if (capture_->master != nullptr)
         {
-            if (capture_->master->getNumChannels() >= numMaster || graph_ == nullptr)
-                capture_->master->write(masterBus_.getArrayOfReadPointers(), numMaster, numSamples);
+            if (capture_->master->getNumChannels() >= numMaster || graph_ == nullptr
+                || (graph_->masterMono && capture_->master->getNumChannels() == 1))
+                capture_->master->write(masterBus_.getArrayOfReadPointers(), numMaster, numSamples); // (mono: both sides are the same)
             else
             {
                 // A stereo file of a surround master (e.g. MP3): its fold-down.
@@ -874,13 +876,18 @@ void AudioEngine::processTrack(int graphIndex) noexcept
     if (capture_ != nullptr && (playing_ || !capture_->onlyWhilePlaying))
         if (auto* stream = capture_->trackOutputs[static_cast<std::size_t>(track.slot)])
         {
-            if (stream->getNumChannels() >= track.outputLayout.numChannels || slot.groupScratch.getNumChannels() < 2)
+            if (stream->getNumChannels() == 1 && track.outputLayout.numChannels == 2)
+                stream->writeAveraged(slot.main.getArrayOfReadPointers(), 2, numSamples); // (a stem into a mono master)
+            else if (stream->getNumChannels() >= track.outputLayout.numChannels || slot.groupScratch.getNumChannels() < 2)
                 stream->write(slot.main.getArrayOfReadPointers(), track.outputLayout.numChannels, numSamples);
             else
             {
                 foldDown(slot.main, track.outputLayout.numChannels, conversionMatrix(track.outputLayout, ChannelLayout::stereo()),
                          slot.groupScratch, numSamples);
-                stream->write(slot.groupScratch.getArrayOfReadPointers(), 2, numSamples);
+                if (stream->getNumChannels() == 1)
+                    stream->writeAveraged(slot.groupScratch.getArrayOfReadPointers(), 2, numSamples);
+                else
+                    stream->write(slot.groupScratch.getArrayOfReadPointers(), 2, numSamples);
             }
         }
 }
@@ -1821,10 +1828,21 @@ void AudioEngine::renderMaster(int numSamples) noexcept
         for (int ch = 0; ch < std::min(numMaster, sourceSlot.main.getNumChannels()); ++ch)
             masterBus_.addFrom(ch, 0, sourceSlot.main, ch, 0, numSamples);
     }
+    sumMasterToMono(numSamples); // (a mono master's devices get the mono mix, on both sides)
 
     applyParameterAutomation(graph_->masterParameterLanes);
     masterMidi_.clear();
     runChain(graph_->masterDevices, masterBus_, numMaster, graph_->masterGroups, masterMidi_, &masterScratch_);
+}
+
+void AudioEngine::sumMasterToMono(int numSamples) noexcept
+{
+    if (graph_ == nullptr || !graph_->masterMono || masterBus_.getNumChannels() < 2)
+        return;
+    Sample* left = masterBus_.getWritePointer(0);
+    Sample* right = masterBus_.getWritePointer(1);
+    for (int i = 0; i < numSamples; ++i)
+        left[i] = right[i] = 0.5 * (left[i] + right[i]);
 }
 
 void AudioEngine::captureInputs(int /*inputOffset*/, int numSamples) noexcept
@@ -1966,7 +1984,8 @@ void AudioEngine::writeOutputsAndMeter(float* const* outputs, int numOutputs, in
     rt::atomicStoreMax(telemetry_.masterPeakRight, static_cast<float>(numChannels_ == 1 || numMaster < 2 ? peaks[0] : peaks[1]));
     for (int ch = 0; ch < numMaster; ++ch)
         rt::atomicStoreMax(telemetry_.masterPeaks[static_cast<std::size_t>(ch)], static_cast<float>(peaks[static_cast<std::size_t>(ch)]));
-    telemetry_.masterChannels.store(numMaster, std::memory_order_relaxed);
+    // (A mono master meters its one channel.)
+    telemetry_.masterChannels.store(graph_ != nullptr && graph_->masterMono ? 1 : numMaster, std::memory_order_relaxed);
 
     if (clipped > 0)
         telemetry_.clippedSamples.fetch_add(clipped, std::memory_order_relaxed);

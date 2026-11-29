@@ -15,6 +15,7 @@
 #include "ui/DeviceActions.h"
 #include "ui/EditorState.h"
 #include "ui/LicenseWindow.h"
+#include "ui/components/MixerPanel.h"
 #include "ui/MainComponent.h"
 #include "ui/PresetActions.h"
 #include "ui/Preferences.h"
@@ -116,6 +117,11 @@ TEST_CASE("License gating: formats, panners and pro devices under Basic", "[lice
 
         session.setMasterFormat(session::TrackFormat::surround51);
         CHECK(session.getMasterFormat() == session::TrackFormat::stereo);
+        // Mono comes with every license: a mono master, mono tracks.
+        CHECK(session::isFormatLicensed(session::TrackFormat::mono));
+        session.setMasterFormat(session::TrackFormat::mono);
+        CHECK(session.getMasterFormat() == session::TrackFormat::mono);
+        session.setMasterFormat(session::TrackFormat::stereo);
         session::track::setFormat(track, session::TrackFormat::surround71, nullptr);
         CHECK(session::track::getFormat(track) != session::TrackFormat::surround71);
         session::track::setFormat(track, session::TrackFormat::mono, nullptr);
@@ -328,5 +334,29 @@ TEST_CASE("License gating: the pro devices follow the license, their settings ke
         CHECK(devices.findNode(id) == nullptr);
         CHECK(devices.getNode(rhodes) == nullptr);
         CHECK(devices.getNode(eq) != nullptr);
+    }
+}
+
+TEST_CASE("License gating: Mono is in every format menu with every license; surround only with Pro", "[licensing][ui][mono]")
+{
+    for (const auto tier : {Tier::basic, Tier::demo, Tier::pro})
+    {
+        ScopedTier scoped(tier);
+        INFO("tier " << static_cast<int>(tier));
+        session::Session session;
+        ui::EditorState editor;
+        ui::MasterStrip master(session, editor, [] {});
+        master.setSize(120, 520);
+        auto& box = master.getFormatBox();
+        // Ids follow session::getAllTrackFormats(): 1 Mono, 2 Stereo, 3 3.1, 4 5.1, ...
+        REQUIRE(box.indexOfItemId(1) >= 0);
+        CHECK(box.getItemText(box.indexOfItemId(1)) == "Mono");
+        CHECK(box.isItemEnabled(1));
+        CHECK(box.isItemEnabled(2));
+        CHECK(box.isItemEnabled(4) == (tier != Tier::basic));
+        box.setSelectedId(1, juce::sendNotificationSync);
+        CHECK(session.getMasterFormat() == session::TrackFormat::mono);
+        box.setSelectedId(2, juce::sendNotificationSync);
+        CHECK(session.getMasterFormat() == session::TrackFormat::stereo);
     }
 }

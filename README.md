@@ -28,6 +28,7 @@ A cross-platform digital audio workstation for **Windows and Linux**, with ident
   - Switching the loop off, or bypassing its host, takes the whole loop out of the signal path (and its delay out of the compensation). A device can offer its loop in some modes only (the TG12345: its Microphone and Echo / Aux cassettes); the Devices panel shows the loop while it is offered, or while it holds devices. Effects go into loops; instruments and the LFO do not. Loops run on mono and stereo tracks.
 - The graph renders on **all CPU cores**: independent tracks run in parallel.
 - Audio tracks and aux inputs (busses) are **mono or stereo**. A mono track plays its clips as one signal, or one chosen channel of each clip's file. It also records one input channel.
+- The **master** is stereo or **mono** (the master strip's format menu in the mixer, with every license). A mono master mixes everything to one channel: each track's two sides are averaged (a centred mono track keeps its level), the master's devices get that mono mix, and the result plays on both speakers. Exports are one channel (WAV, FLAC, MP3, the sound of a video export), and so are the stems of the tracks that feed it.
 
 **Surround (multichannel)**
 - Audio tracks, aux inputs, folders and the master can also be **3.1, 5.1, 7.1, the 3D (immersive) beds 5.1.4, 7.1.4 and 9.1.6, Dolby Digital or DTS**. Each format has one channel per speaker, in this order:
@@ -45,7 +46,7 @@ A cross-platform digital audio workstation for **Windows and Linux**, with ident
 
 - The speakers are where ITU-R BS.2051 (and the ADM common definitions) put them: L/R at ±30°, the surrounds at ±110° in 5.1 and 5.1.4 or at the sides (±90°) with rears at ±135° in the 7.x family, wides at ±60°, and the top layer 30° up, above the speakers it pairs with (±30° / ±110° in 5.1.4; ±45°, ±90° and ±135° in 7.1.4 and 9.1.6).
 
-- Choose the format in *Track > New*, or later in the track's right-click *Format* menu. The **master's format** is set in the master strip of the mixer.
+- Choose the format in *Track > New*, or later in the track's right-click *Format* menu. The **master's format** (mono, stereo or surround) is set in the master strip of the mixer.
 - A multichannel track plays multichannel files and records one input per channel (*In 3-8* for a 5.1 track on input 3).
 - Signals move between formats **by speaker**, so a Dolby Digital track's centre plays from a 5.1 master's centre:
   - A track that feeds a smaller format is folded down (ITU style): the centre and surrounds go to the sides at -3 dB, and the LFE is dropped. Each height goes into the ear-level speaker below it at -3 dB (top front into the front, top middle into the side surround, top rear into the rear, or the surround when there are no rears), and a wide into the front and the surround (-3 dB each). A smaller format feeding a larger one keeps its speakers; the others get nothing.
@@ -637,6 +638,7 @@ Paste it into the license window (the **Try The Dojo for free!** button opens th
 |---|---|---|---|
 | How long | 7 days, once per computer | forever | forever |
 | Exporting (audio, stems, ADM BWF, video, clip files, MusicXML) | no | yes | yes |
+| Mono and stereo (tracks, busses and the master) | yes | yes | yes |
 | Surround (3.1, 5.1, 7.1, Dolby Digital, DTS; surround and 3D panners; surround monitoring) | yes | no | yes |
 | Dolby Atmos (5.1.4, 7.1.4, 9.1.6; ADM objects; ADM BWF; the external renderer) | yes | no | yes |
 | Pro devices: Studer A800, Harrison 4032, EMI TG12345, The Glue, 1980s Rhodes Suitcase 73 Mk II | yes | no | yes |
